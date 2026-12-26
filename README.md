@@ -26,6 +26,10 @@ On the existing laptop the virtual environment is already prepared. Launch with 
 
 The personal edition recognises a Google Pay e-statement with dated Paid to, Received from, and Self transfer rows and UPI transaction references. Some exports omit settlement status: confirm completion before selecting outgoing expenses. Layouts vary; verify the extraction against your actual statement before approving rows. The app is an expense log, not a bank reconciliation or accounting service.
 
+## Custom graphs
+
+In Overview, filter by date range, categories and source. Choose a daily, weekly (Monday-start) or monthly spending trend, a bar/line/area style, spending/cumulative spending/transaction count, and accent colour. Change the category breakdown between donut and horizontal bars; adjust the top-payees list and export only filtered expenses. Charts and summaries use the same filters. Averages and group totals are calculated from integer paise; graph rendering uses rupees for display.
+
 ## Data and privacy
 
 The raw statement remains in local app memory while you review it. Only approved date, category, description, integer paise amount, source label, and hashes needed for deduplication are written to `.personal_data/expenses.sqlite3`. That database is private and ignored in Git, as are uploads, exports, virtual environments and local caches. Do not upload a real PDF, CSV or database to GitHub. The original course expense CSV is not silently copied. If desired, upload it explicitly under the same CSV importer, select the existing outgoing-expense convention, and review the rows.
@@ -34,6 +38,7 @@ The raw statement remains in local app memory while you review it. Only approved
 
 - `app.py`: Streamlit front end and preview/review workflow.
 - `importers.py`: local PDF/CSV extraction, field mapping and conservative transaction classification.
+- `analytics.py`: filters, exact-paise time series and breakdowns, interactive chart definitions.
 - `ledger.py`: transactional SQLite storage, integer paise validation, duplicate checks and safe CSV export.
 - `tests/`: automated synthetic data regression tests.
 - `fixtures/demo_statement.csv`: fictional payments, credits, refund, self-transfer and failed payment.

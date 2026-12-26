@@ -12,6 +12,8 @@ import streamlit as st
 from importers import (MAX_BYTES,candidates_from_pdf_text,candidates_from_table,
                        guess_column,is_gpay_statement,read_csv,read_pdf)
 from ledger import CATEGORIES,DEFAULT_DB,add_manual,csv_export,delete_expense,duplicate_reason,import_expenses,list_expenses
+from analytics import (GROUPINGS,TREND_METRICS,TREND_STYLES,CATEGORY_STYLES,filter_rows,trend_rows,
+                       breakdown,trend_chart,category_chart,merchant_chart)
 
 DB=Path(os.environ.get("PERSONAL_TRACKER_DB", str(DEFAULT_DB)))
 DIRECTIONS=["Outgoing","Incoming","Self-transfer","Refund / cashback","Failed / pending","Unknown"]
@@ -170,6 +172,65 @@ def import_tab():
         st.rerun()
 
 
+def analytics_dashboard(rows):
+    st.subheader("Custom spending analytics")
+    st.caption("All charts below use the same date, category and source filters. Select a graph style; hover over it for values, or zoom the trend chart.")
+    if not rows:
+        st.info("Add expenses or import a statement to see your spending.")
+        return
+    earliest=min(date.fromisoformat(r["date"]) for r in rows)
+    latest=max(date.fromisoformat(r["date"]) for r in rows)
+    present_categories=[c for c in CATEGORIES if any(r["category"]==c for r in rows)]
+    present_sources=sorted({r["source"] for r in rows})
+    st.markdown("**Filter the dashboard**")
+    a,b,c=st.columns([1.3,1.3,1])
+    date_range=a.date_input("Date range",value=(earliest,latest),min_value=earliest,max_value=latest,key="analytics-dates")
+    categories=b.multiselect("Expense categories",present_categories,default=present_categories,key="analytics-categories")
+    sources=c.multiselect("Data sources",present_sources,default=present_sources,key="analytics-sources")
+    if not isinstance(date_range,tuple) or len(date_range)!=2:
+        st.info("Choose both start and end dates.")
+        return
+    start,end=date_range
+    filtered=filter_rows(rows,start,end,categories,sources)
+    total=sum(int(r["amount_paise"]) for r in filtered)
+    m1,m2,m3,m4=st.columns(4)
+    m1.metric("Filtered spending",money(total))
+    m2.metric("Transactions",len(filtered))
+    m3.metric("Average transaction",money(total//len(filtered) if filtered else 0))
+    m4.metric("Daily average",money(total//((end-start).days+1) if start<=end else 0))
+    if not filtered:
+        st.info("No expenses match the current filters. Adjust the date range, categories or sources.")
+        return
+    st.divider()
+    st.markdown("**Customise charts**")
+    q1,q2,q3,q4,q5=st.columns([1,1,1.2,1.1,.8])
+    grouping=q1.selectbox("Time grouping",GROUPINGS,index=2,key="analytics-group")
+    style=q2.selectbox("Trend chart",TREND_STYLES,index=0,key="analytics-style")
+    metric=q3.selectbox("Trend metric",TREND_METRICS,key="analytics-metric")
+    pie_style=q4.selectbox("Category chart",CATEGORY_STYLES,key="analytics-category-style")
+    accent=q5.color_picker("Chart colour","#289E91",key="analytics-color")
+    st.markdown("### Spending over time")
+    try:
+        points=trend_rows(filtered,start,end,grouping)
+        st.altair_chart(trend_chart(points,metric,style,accent,grouping),width="stretch")
+    except ValueError as exc:
+        st.warning(str(exc))
+    left,right=st.columns(2)
+    with left:
+        st.markdown("### Category breakdown")
+        cats=breakdown(filtered,"category")
+        st.altair_chart(category_chart(cats,pie_style,accent),width="stretch")
+        st.dataframe(pd.DataFrame([{"Category":r["label"],"Spend (₹)":r["amount_paise"]/100,"Share (%)":round(r["share_percent"],1)} for r in cats]),hide_index=True)
+    with right:
+        st.markdown("### Top payees")
+        top=st.slider("Number of payees",min_value=3,max_value=15,value=8,key="analytics-top")
+        st.altair_chart(merchant_chart(breakdown(filtered,"description",limit=top),accent),width="stretch")
+        st.caption("Payees are grouped by normalized transaction description. Share is relative to the entire filtered set.")
+    st.markdown("### Filtered transactions")
+    st.dataframe(present_rows(filtered),hide_index=True)
+    st.download_button("Export filtered expenses CSV",csv_export(filtered),"filtered-personal-expenses.csv","text/csv",key="export-analytics")
+
+
 def main():
     st.set_page_config(page_title="Personal Expense Tracker",page_icon="💳",layout="wide")
     st.title("💳 Personal Expense Tracker")
@@ -184,23 +245,7 @@ def main():
     col3.metric("Average expense",money(total//len(rows) if rows else 0))
     dashboard,add,importer,ledger=st.tabs(["📊 Overview","➕ Add expense","📥 Import statement","📋 Expense ledger"])
     with dashboard:
-        st.subheader("Spending insights")
-        if not rows:st.info("Add expenses or import a statement to see your spending.")
-        else:
-            df=present_rows(rows)
-            months=sorted({r["date"][:7] for r in rows},reverse=True)
-            chosen=st.selectbox("Filter month",["All months"]+months)
-            view=df if chosen=="All months" else df[df["Date"].str.startswith(chosen)]
-            st.metric("Selected period",f"₹{view['Amount (₹)'].sum():,.2f}")
-            a,b=st.columns(2)
-            with a:
-                st.write("**Spending by category**")
-                st.bar_chart(view.groupby("Category")["Amount (₹)"].sum())
-            with b:
-                st.write("**Monthly spending**")
-                monthly=df.assign(Month=df["Date"].str[:7]).groupby("Month")["Amount (₹)"].sum()
-                st.bar_chart(monthly)
-            st.dataframe(view,hide_index=True)
+        analytics_dashboard(rows)
     with add:
         st.subheader("Record a new expense")
         with st.form("manual",clear_on_submit=True):
