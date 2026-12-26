@@ -2,6 +2,7 @@
 *
 !.gitignore
 !README.md
+!ARCHITECTURE.md
 !requirements.txt
 !app.py
 !importers.py

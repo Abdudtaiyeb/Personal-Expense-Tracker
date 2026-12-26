@@ -80,3 +80,44 @@ def test_new_categories_in_manual_and_import(tmp_path):
     assert result["imported"]==1
     assert set(category_options(list_expenses(p),False))=={"Books & supplies","Research materials"}
     with pytest.raises(ValueError):add_manual("2026-12-26","x"*61,"Invalid","1",p)
+
+
+def test_batch_duplicate_preview_single_connection(tmp_path, monkeypatch):
+    """The read-only review has one DB connection, ordered results, and no inserts."""
+    import ledger
+    p = tmp_path / "db"
+    ledger.import_expenses([row("REF-1"), row("REF-2", description="Bus")], "PDF statement", p)
+    ledger.add_manual("2026-12-26", "Food", "Manual shop", "120.50", p)
+    candidates = [
+        row("REF-1", description="Renamed coffee"),
+        row("NEW-REF", description="Manual shop"),
+        row("", description="Bus"),
+        row("NEW-REF", description="Brand new"),
+        row("BAD", amount="invalid"),
+        row("DISTINCT-REF"),
+    ]
+    expected = [ledger.duplicate_reason(r, p) for r in candidates]
+    assert [bool(reason) for reason in expected] == [True, True, True, False, True, False]
+    real_connection = ledger.connection
+    calls = []
+
+    def counted_connection(path):
+        calls.append(path)
+        return real_connection(path)
+
+    monkeypatch.setattr(ledger, "connection", counted_connection)
+    assert ledger.duplicate_reasons(candidates, p) == expected
+    assert calls == [p]
+    assert len(ledger.list_expenses(p)) == 3
+
+
+def test_batch_import_reuses_category_spelling(tmp_path):
+    p = tmp_path / "db"
+    add_manual("2026-12-26", "Campus meals", "Lunch", "30", p)
+    candidates = [row("NEW-1", category="campus meals"),
+                  row("NEW-2", category="Study Supplies"),
+                  row("NEW-3", category="study supplies")]
+    assert import_expenses(candidates, "CSV statement", p)["imported"] == 3
+    assert [r["category"] for r in list_expenses(p)] == [
+        "Study Supplies", "Study Supplies", "Campus meals", "Campus meals"
+    ]

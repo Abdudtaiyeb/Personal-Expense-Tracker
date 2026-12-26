@@ -40,6 +40,8 @@ The raw statement remains in local app memory while you review it. Only approved
 
 ## Modules
 
+For a beginner-friendly walkthrough of the complete system, see [Architecture and study guide](ARCHITECTURE.md).
+
 - `app.py`: Streamlit front end and preview/review workflow.
 - `importers.py`: local PDF/CSV extraction, field mapping and conservative transaction classification.
 - `analytics.py`: filters, exact-paise time series and breakdowns, interactive chart definitions.

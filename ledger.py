@@ -140,9 +140,8 @@ def add_manual(day: str, category: str, description: str, amount: object, path: 
         return cur.lastrowid
 
 
-def _duplicate(con, day, desc, amount, reference):
-    fp = _fingerprint(day, desc, amount)
-    ref = _reference(reference)
+def _duplicate(con, fp, ref):
+    """Use indexed identities; the caller owns the database transaction."""
     if ref and con.execute("SELECT 1 FROM imported_reference WHERE reference_hash=?", (ref,)).fetchone():
         return "Same transaction reference already imported"
     # Different explicit references may represent separate, legitimate equal payments.
@@ -155,13 +154,30 @@ def _duplicate(con, day, desc, amount, reference):
     return ""
 
 
-def duplicate_reason(row: dict, path: Path = DEFAULT_DB) -> str:
-    try:
-        d, _, desc, amount = _validate(row["date"],row["category"],row["description"],row["amount"])
-    except (KeyError,ValueError,TypeError):
-        return "Invalid fields; review before saving"
+def duplicate_reasons(rows: list[dict], path: Path = DEFAULT_DB) -> list[str]:
+    """Check a whole preview in one connection and consistent read snapshot."""
+    if not rows:
+        return []
+    reasons = []
     with connection(path) as con:
-        return _duplicate(con,d,desc,amount,row.get("reference",""))
+        con.execute("BEGIN")
+        for row in rows:
+            try:
+                day, _, desc, amount = _validate(
+                    row["date"], row["category"], row["description"], row["amount"]
+                )
+            except (KeyError, ValueError, TypeError):
+                reasons.append("Invalid fields; review before saving")
+                continue
+            reasons.append(_duplicate(
+                con, _fingerprint(day, desc, amount), _reference(row.get("reference", ""))
+            ))
+    return reasons
+
+
+def duplicate_reason(row: dict, path: Path = DEFAULT_DB) -> str:
+    """Single-row convenience API, sharing the bulk validation logic."""
+    return duplicate_reasons([row], path)[0]
 
 
 def import_expenses(rows: list[dict], source: str, path: Path = DEFAULT_DB) -> dict:
@@ -171,6 +187,11 @@ def import_expenses(rows: list[dict], source: str, path: Path = DEFAULT_DB) -> d
     result={"imported":0,"duplicates":0,"excluded":0,"invalid":0}
     with connection(path) as con:
         con.execute("BEGIN IMMEDIATE")
+        # Imports only insert rows: category spellings can be reused throughout
+        # the transaction instead of querying the same categories for every row.
+        categories = {}
+        for row in con.execute("SELECT DISTINCT category FROM expense"):
+            categories.setdefault(norm(row[0]), row[0])
         for row in rows:
             if not row.get("include") or row.get("direction") != "Outgoing" or row.get("status") != "Successful":
                 result["excluded"] += 1
@@ -180,12 +201,12 @@ def import_expenses(rows: list[dict], source: str, path: Path = DEFAULT_DB) -> d
             except (KeyError,ValueError,TypeError):
                 result["invalid"] += 1
                 continue
-            ref = _reference(row.get("reference",""))
-            if _duplicate(con,d,desc,amount,row.get("reference","")):
+            ref = _reference(row.get("reference", ""))
+            fp = _fingerprint(d, desc, amount)
+            if _duplicate(con, fp, ref):
                 result["duplicates"] += 1
                 continue
-            fp = _fingerprint(d,desc,amount)
-            c = _canonical_category(con,c)
+            c = categories.setdefault(norm(c), c)
             con.execute("INSERT INTO expense(date,category,description,amount_paise,source,reference_hash,fingerprint) VALUES(?,?,?,?,?,?,?)",
                         (d,c,desc,amount,source,ref,fp))
             if ref:

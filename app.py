@@ -11,7 +11,10 @@ import streamlit as st
 
 from importers import (MAX_BYTES,candidates_from_pdf_text,candidates_from_table,
                        guess_column,is_gpay_statement,read_csv,read_pdf)
-from ledger import CATEGORIES,DEFAULT_DB,add_manual,category_options,csv_export,delete_expense,duplicate_reason,import_expenses,list_expenses,update_expense_labels
+from ledger import (
+    DEFAULT_DB, add_manual, category_options, csv_export, delete_expense,
+    duplicate_reasons, import_expenses, list_expenses, update_expense_labels,
+)
 from analytics import (GROUPINGS,TREND_METRICS,TREND_STYLES,CATEGORY_STYLES,filter_rows,trend_rows,
                        breakdown,trend_chart,category_chart,merchant_chart)
 
@@ -44,13 +47,14 @@ def present_rows(rows):
 
 
 def reset_preview():
-    for key in ("prepared","source","review_version"):
+    # Keep the widget generation increasing so different previews cannot reuse edits.
+    for key in ("prepared", "source"):
         st.session_state.pop(key,None)
 
 
 def prepare(rows, source):
-    for row in rows:
-        row["duplicate"]=duplicate_reason(row,DB)
+    for row, reason in zip(rows, duplicate_reasons(rows, DB)):
+        row["duplicate"] = reason
         if row["duplicate"]:
             row["include"]=False
     st.session_state["prepared"]=rows
@@ -64,21 +68,27 @@ def import_tab():
     uploaded=st.file_uploader("Statement file (PDF or CSV)",type=["pdf","csv"],key="stmt")
     if uploaded is None:
         reset_preview()
+        for key in ("file_identity", "extracted", "import_result"):
+            st.session_state.pop(key, None)
         st.info("Download a statement and select it here. The original CS50P tracker CSV can also be imported manually.")
         fixture=Path(__file__).with_name("fixtures")/"demo_statement.csv"
         st.download_button("Download fictional CSV to test",fixture.read_bytes(),"demo_statement.csv","text/csv")
         return
 
     content=uploaded.getvalue()
-    if len(content)>MAX_BYTES:
-        st.error("File exceeds the 15 MB limit.");return
-    identity=hashlib.sha256(content).hexdigest()
-    if st.session_state.get("file_identity")!=identity:
+    is_pdf = uploaded.name.lower().endswith(".pdf")
+    digest = hashlib.sha256(b"pdf:" if is_pdf else b"csv:")
+    digest.update(content)
+    identity = digest.hexdigest()
+    if st.session_state.get("file_identity") != identity:
         reset_preview()
-        st.session_state["file_identity"]=identity
-        st.session_state.pop("extracted",None)
+        st.session_state["file_identity"] = identity
+        for key in ("extracted", "import_result"):
+            st.session_state.pop(key, None)
+    if len(content) > MAX_BYTES:
+        st.error("File exceeds the 15 MB limit.")
+        return
     try:
-        is_pdf=uploaded.name.lower().endswith(".pdf")
         if "extracted" not in st.session_state:
             st.session_state["extracted"]=read_pdf(content) if is_pdf else ([read_csv(content)],"")
         tables,raw_text=st.session_state["extracted"]
@@ -92,15 +102,16 @@ def import_tab():
             st.text_area("Extracted text",value=raw_text[:100000],height=220,disabled=True)
     table_choices=[f"Extracted table {i+1} ({len(t)} rows)" for i,t in enumerate(tables)]
     choices=list(table_choices)
+    gpay_layout = is_pdf and is_gpay_statement(raw_text)
     if is_pdf:
         # Prefer the actual GPay text layout over decorative PDF tables.
-        if is_gpay_statement(raw_text):choices.insert(0,"GPay-style text extraction")
+        if gpay_layout:choices.insert(0,"GPay-style text extraction")
         else:choices.append("GPay-style text extraction")
     if not choices:
         st.warning("No readable table found. Try a text-based statement or CSV export.");return
     mode=st.radio("Extraction method",choices,horizontal=False,key=f"method-{identity[:12]}")
     if mode=="GPay-style text extraction":
-        if is_gpay_statement(raw_text):
+        if gpay_layout:
             st.success("Google Pay e-statement layout recognised.")
         else:
             st.caption("This conservative parser reads dated transaction blocks. Verify extracted fields against the source.")
@@ -108,8 +119,11 @@ def import_tab():
         st.caption("When status is missing, rows are unselected until you confirm settlement here or individually in the review. Incoming payments and self-transfers remain excluded.")
         if st.button("Prepare review",key="text_prepare",type="primary"):
             rows=candidates_from_pdf_text(raw_text,completed_only=completed_pdf)
-            if rows:prepare(rows,"PDF statement")
-            else:st.warning("No recognisable dated payment blocks. Try a PDF table or a CSV export instead.")
+            if rows:
+                prepare(rows, "PDF statement")
+            else:
+                reset_preview()
+                st.warning("No recognisable dated payment blocks. Try a PDF table or a CSV export instead.")
     else:
         df=tables[table_choices.index(mode)]
         st.write(f"Extracted {len(df):,} rows.")
@@ -179,8 +193,9 @@ def analytics_dashboard(rows):
     if not rows:
         st.info("Add expenses or import a statement to see your spending.")
         return
-    earliest=min(date.fromisoformat(r["date"]) for r in rows)
-    latest=max(date.fromisoformat(r["date"]) for r in rows)
+    # ISO dates sort chronologically; decode only the two boundary values.
+    earliest = date.fromisoformat(min(r["date"] for r in rows))
+    latest = date.fromisoformat(max(r["date"] for r in rows))
     present_categories=category_options(rows,include_defaults=False)
     present_sources=sorted({r["source"] for r in rows})
     st.markdown("**Filter the dashboard**")
@@ -250,7 +265,12 @@ def editable_ledger(rows):
     search=a.text_input("Search descriptions",placeholder="Find a transaction")
     options=category_options(rows,include_defaults=False)
     filters=b.multiselect("Filter ledger categories",options,default=options,key=f"ledger-categories-{st.session_state.get('category_filter_epoch',0)}")
-    visible=[r for r in rows if r["category"] in filters and search.casefold().strip() in r["description"].casefold()]
+    query = search.casefold().strip()
+    categories = set(filters)
+    visible = [
+        r for r in rows
+        if r["category"] in categories and query in r["description"].casefold()
+    ]
     st.write(f"Showing {len(visible)} of {len(rows)} saved expenses.")
     if not visible:
         st.info("No matching expenses. Change the search or categories.")
@@ -344,4 +364,5 @@ def main():
         st.caption("The CS50P coursework files and original expenses.csv are untouched. This personal database is independent.")
         st.caption("Always check statements against your records. Refunds, transfers and failed payments are excluded from spending.")
 
-main()
+if __name__ == "__main__":
+    main()

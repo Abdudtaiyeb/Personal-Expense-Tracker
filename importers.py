@@ -8,7 +8,7 @@ from typing import Iterable
 
 import pandas as pd
 
-from ledger import CATEGORIES, normalize_category, paise
+from ledger import normalize_category, paise
 
 MAX_BYTES = 15 * 1024 * 1024
 MAX_ROWS = 10000
@@ -31,8 +31,9 @@ def header_key(v):
 def guess_column(columns: Iterable[str], names: Iterable[str]) -> str:
     keys={header_key(c):c for c in columns}
     for name in names:
-        if header_key(name) in keys:
-            return keys[header_key(name)]
+        key = header_key(name)
+        if key in keys:
+            return keys[key]
     return ""
 
 
@@ -151,7 +152,7 @@ def make_candidate(day,desc,amount,direction,status,reference="",category="",not
 
 def candidates_from_table(df,mapping,amount_mode,completed_only=False):
     rows=[]
-    for _,row in df.iterrows():
+    for row in df.to_dict("records"):
         get=lambda key: strval(row.get(mapping.get(key,""),""))
         day,desc,amount=get("date"),get("description"),get("amount")
         typ,stat=get("direction"),get("status")
@@ -235,9 +236,9 @@ def _gpay_statement_rows(text: str, completed_only: bool) -> list[dict]:
 
 
 def candidates_from_pdf_text(text: str, completed_only: bool = False) -> list[dict]:
+    """Parse a recognised GPay statement or conservatively extract dated payment blocks."""
     if is_gpay_statement(text):
         return _gpay_statement_rows(text,completed_only)
-    """Conservative text fallback for dated GPay-style blocks; no guessed direction or amount."""
     # Each transaction should start on a date line. Strip page headers via matching.
     blocks=re.split(rf"(?m)(?=^\s*(?:Date\s*[: -]?\s*)?{DATE_PATTERN}\b)",text)
     rows=[]
