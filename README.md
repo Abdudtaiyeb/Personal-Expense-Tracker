@@ -26,6 +26,10 @@ On the existing laptop the virtual environment is already prepared. Launch with 
 
 The personal edition recognises a Google Pay e-statement with dated Paid to, Received from, and Self transfer rows and UPI transaction references. Some exports omit settlement status: confirm completion before selecting outgoing expenses. Layouts vary; verify the extraction against your actual statement before approving rows. The app is an expense log, not a bank reconciliation or accounting service.
 
+## Organise imported expenses
+
+In **Expense ledger**, search for a description and filter categories. Open **Edit one expense using text boxes**, select a saved transaction and type its new category or description; custom categories are created automatically. Use the bulk editable table to change several rows and save once. Only labels change: the original date, amount, source, reference hash and duplicate-detection fingerprint are preserved. New categories appear in the analytics filters and charts. You can also type a custom category at import review or when recording a manual expense.
+
 ## Custom graphs
 
 In Overview, filter by date range, categories and source. Choose a daily, weekly (Monday-start) or monthly spending trend, a bar/line/area style, spending/cumulative spending/transaction count, and accent colour. Change the category breakdown between donut and horizontal bars; adjust the top-payees list and export only filtered expenses. Charts and summaries use the same filters. Averages and group totals are calculated from integer paise; graph rendering uses rupees for display.

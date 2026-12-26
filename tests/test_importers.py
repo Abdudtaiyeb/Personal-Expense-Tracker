@@ -115,3 +115,9 @@ def test_gpay_statement_missing_reference_requires_review():
 """
     rows=candidates_from_pdf_text(text,completed_only=True)
     assert len(rows)==2 and not rows[0]["include"] and rows[1]["include"]
+
+def test_import_mapping_preserves_custom_category():
+    df=pd.DataFrame([["26/12/2026","Cafe","25","University canteen"]],columns=["date","description","amount","category"])
+    m={c:c for c in df.columns}
+    rows=candidates_from_table(df,m,"Already filtered to outgoing expenses",True)
+    assert rows[0]["category"]=="University canteen" and rows[0]["include"]

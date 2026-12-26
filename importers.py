@@ -8,7 +8,7 @@ from typing import Iterable
 
 import pandas as pd
 
-from ledger import CATEGORIES, paise
+from ledger import CATEGORIES, normalize_category, paise
 
 MAX_BYTES = 15 * 1024 * 1024
 MAX_ROWS = 10000
@@ -141,7 +141,8 @@ def make_candidate(day,desc,amount,direction,status,reference="",category="",not
         decimal=strval(amount);valid=False;note+=" Amount needs review."
     desc=strval(desc)
     if not desc:valid=False;note+=" Missing description."
-    category=category if category in CATEGORIES else category_for(desc)
+    try:category=normalize_category(strval(category))
+    except ValueError:category=category_for(desc)
     if direction=="Unknown" or status=="Unknown":note+=" Confirm direction/status."
     return {"include":valid and direction=="Outgoing" and status=="Successful","date":day,"category":category,
             "description":desc[:300],"amount":decimal,"direction":direction,"status":status,

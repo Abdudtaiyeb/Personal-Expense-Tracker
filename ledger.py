@@ -50,12 +50,48 @@ def _reference(value: str) -> str | None:
     return _hash(value) if value and value not in {"nan", "none", "-", "n/a"} else None
 
 
+def normalize_category(category: str) -> str:
+    if not isinstance(category, str):
+        raise ValueError("Category must be text")
+    category = " ".join(category.split())
+    if not category or len(category) > 60:
+        raise ValueError("Enter a category of 1–60 characters")
+    # Preserve the built-in spelling while allowing any custom category.
+    return next((c for c in CATEGORIES if norm(c)==norm(category)), category)
+
+
+def _validate_labels(category: str, description: str):
+    category = normalize_category(category)
+    if not isinstance(description, str):
+        raise ValueError("Description must be text")
+    description = description.strip()
+    if not description or len(description) > 300:
+        raise ValueError("Enter a description of 1–300 characters")
+    return category, description
+
+
+def _canonical_category(con, category: str) -> str:
+    # Reuse an existing custom category's spelling to avoid accidental duplicate labels.
+    for row in con.execute("SELECT DISTINCT category FROM expense"):
+        if norm(row[0])==norm(category):
+            return row[0]
+    return category
+
+
+def category_options(rows: list[dict], include_defaults: bool = True) -> list[str]:
+    present = sorted({str(r["category"]) for r in rows},key=str.casefold)
+    result = list(CATEGORIES) if include_defaults else [c for c in CATEGORIES if c in present]
+    seen = {norm(c) for c in result}
+    for c in present:
+        if norm(c) not in seen:
+            result.append(c)
+            seen.add(norm(c))
+    return result
+
+
 def _validate(day: str, category: str, description: str, amount: object):
     day = date.fromisoformat(str(day)).isoformat()
-    category = str(category).strip()
-    description = str(description).strip()
-    if category not in CATEGORIES or not description or len(description) > 300:
-        raise ValueError("Choose a category and enter a description (max 300 characters)")
+    category, description = _validate_labels(category,description)
     return day, category, description, paise(amount)
 
 
@@ -98,6 +134,7 @@ def list_expenses(path: Path = DEFAULT_DB) -> list[dict]:
 def add_manual(day: str, category: str, description: str, amount: object, path: Path = DEFAULT_DB) -> int:
     d, c, desc, value = _validate(day, category, description, amount)
     with connection(path) as con:
+        c = _canonical_category(con,c)
         cur = con.execute("INSERT INTO expense(date,category,description,amount_paise,source,fingerprint) VALUES(?,?,?,?,?,?)",
                           (d,c,desc,value,"Manual",_fingerprint(d,desc,value)))
         return cur.lastrowid
@@ -148,6 +185,7 @@ def import_expenses(rows: list[dict], source: str, path: Path = DEFAULT_DB) -> d
                 result["duplicates"] += 1
                 continue
             fp = _fingerprint(d,desc,amount)
+            c = _canonical_category(con,c)
             con.execute("INSERT INTO expense(date,category,description,amount_paise,source,reference_hash,fingerprint) VALUES(?,?,?,?,?,?,?)",
                         (d,c,desc,amount,source,ref,fp))
             if ref:
@@ -155,6 +193,43 @@ def import_expenses(rows: list[dict], source: str, path: Path = DEFAULT_DB) -> d
             result["imported"] += 1
     return result
 
+
+def update_expense_labels(changes: list[dict], path: Path = DEFAULT_DB) -> int:
+    """Atomically update only display labels; preserve amounts, dates, and original import identity.
+
+    If a caller supplies expected_category/expected_description, reject stale edits.
+    """
+    if not changes:
+        return 0
+    validated = []
+    seen = set()
+    for change in changes:
+        try:
+            expense_id = int(change["id"])
+            if expense_id <= 0 or expense_id in seen:
+                raise ValueError("Invalid or repeated expense ID")
+            c, desc = _validate_labels(change["category"], change["description"])
+        except (KeyError, TypeError) as exc:
+            raise ValueError("Invalid expense edit") from exc
+        seen.add(expense_id)
+        validated.append((expense_id,c,desc,change))
+    updated = 0
+    with connection(path) as con:
+        con.execute("BEGIN IMMEDIATE")
+        for expense_id,c,desc,change in validated:
+            current = con.execute("SELECT category,description FROM expense WHERE id=?", (expense_id,)).fetchone()
+            if current is None:
+                raise ValueError(f"Expense #{expense_id} no longer exists; refresh the ledger")
+            if (("expected_category" in change and current["category"] != change["expected_category"])
+                or ("expected_description" in change and current["description"] != change["expected_description"])):
+                raise ValueError(f"Expense #{expense_id} changed in another session; reload and try again")
+            c = _canonical_category(con,c)
+            if (c,desc) != (current["category"],current["description"]):
+                # The fingerprint and reference hash are intentionally not changed:
+                # re-importing the original statement must still detect this transaction.
+                con.execute("UPDATE expense SET category=?, description=? WHERE id=?", (c,desc,expense_id))
+                updated += 1
+    return updated
 
 def delete_expense(expense_id: int, path: Path = DEFAULT_DB) -> bool:
     # Keep imported-reference tombstones to prevent accidental re-import of deleted payments.

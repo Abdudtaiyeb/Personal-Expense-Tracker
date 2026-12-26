@@ -11,7 +11,7 @@ import streamlit as st
 
 from importers import (MAX_BYTES,candidates_from_pdf_text,candidates_from_table,
                        guess_column,is_gpay_statement,read_csv,read_pdf)
-from ledger import CATEGORIES,DEFAULT_DB,add_manual,csv_export,delete_expense,duplicate_reason,import_expenses,list_expenses
+from ledger import CATEGORIES,DEFAULT_DB,add_manual,category_options,csv_export,delete_expense,duplicate_reason,import_expenses,list_expenses,update_expense_labels
 from analytics import (GROUPINGS,TREND_METRICS,TREND_STYLES,CATEGORY_STYLES,filter_rows,trend_rows,
                        breakdown,trend_chart,category_chart,merchant_chart)
 
@@ -154,7 +154,7 @@ def import_tab():
     edited=st.data_editor(frame,key=f"review-{st.session_state['review_version']}",hide_index=True,num_rows="fixed",
                 column_config={"include":st.column_config.CheckboxColumn("Import?"),
                     "date":st.column_config.TextColumn("Date (YYYY-MM-DD)"),
-                    "category":st.column_config.SelectboxColumn("Category",options=CATEGORIES,required=True),
+                    "category":st.column_config.TextColumn("Category (type your own)",max_chars=60,required=True),
                     "amount":st.column_config.TextColumn("Amount (₹)"),
                     "direction":st.column_config.SelectboxColumn("Direction",options=DIRECTIONS),
                     "status":st.column_config.SelectboxColumn("Status",options=STATUSES),
@@ -169,6 +169,7 @@ def import_tab():
         st.session_state["import_result"]=(f"Imported {result['imported']}; skipped {result['duplicates']} duplicates, "
             f"{result['excluded']} unselected/non-expense rows, and {result['invalid']} invalid rows.")
         reset_preview()
+        st.session_state["reset_category_filters"]=True
         st.rerun()
 
 
@@ -180,12 +181,12 @@ def analytics_dashboard(rows):
         return
     earliest=min(date.fromisoformat(r["date"]) for r in rows)
     latest=max(date.fromisoformat(r["date"]) for r in rows)
-    present_categories=[c for c in CATEGORIES if any(r["category"]==c for r in rows)]
+    present_categories=category_options(rows,include_defaults=False)
     present_sources=sorted({r["source"] for r in rows})
     st.markdown("**Filter the dashboard**")
     a,b,c=st.columns([1.3,1.3,1])
     date_range=a.date_input("Date range",value=(earliest,latest),min_value=earliest,max_value=latest,key="analytics-dates")
-    categories=b.multiselect("Expense categories",present_categories,default=present_categories,key="analytics-categories")
+    categories=b.multiselect("Expense categories",present_categories,default=present_categories,key=f"analytics-categories-{st.session_state.get('category_filter_epoch',0)}")
     sources=c.multiselect("Data sources",present_sources,default=present_sources,key="analytics-sources")
     if not isinstance(date_range,tuple) or len(date_range)!=2:
         st.info("Choose both start and end dates.")
@@ -231,8 +232,81 @@ def analytics_dashboard(rows):
     st.download_button("Export filtered expenses CSV",csv_export(filtered),"filtered-personal-expenses.csv","text/csv",key="export-analytics")
 
 
+def labels_saved(count: int):
+    st.session_state["notice"] = f"Updated {count} expense{'s' if count!=1 else ''}." if count else "No changes to save."
+    st.session_state["ledger_edit_version"] = st.session_state.get("ledger_edit_version",0)+1
+    # Reset the category filter on the next run so newly-created categories are visible.
+    st.session_state["reset_category_filters"] = True
+    st.rerun()
+
+
+def editable_ledger(rows):
+    st.subheader("Saved expenses")
+    if not rows:
+        st.info("No expenses recorded yet.")
+        return
+    st.caption("Click a description or category cell to edit it, or use the text boxes for a single expense. Amounts, dates and transaction IDs are protected.")
+    a,b=st.columns(2)
+    search=a.text_input("Search descriptions",placeholder="Find a transaction")
+    options=category_options(rows,include_defaults=False)
+    filters=b.multiselect("Filter ledger categories",options,default=options,key=f"ledger-categories-{st.session_state.get('category_filter_epoch',0)}")
+    visible=[r for r in rows if r["category"] in filters and search.casefold().strip() in r["description"].casefold()]
+    st.write(f"Showing {len(visible)} of {len(rows)} saved expenses.")
+    if not visible:
+        st.info("No matching expenses. Change the search or categories.")
+        return
+    originals={r["id"]:r for r in visible}
+    items={r["id"]:f"#{r['id']} • {r['date']} • {r['description']} • {money(r['amount_paise'])}" for r in visible}
+    version=int(st.session_state.get("ledger_edit_version",0))
+    with st.expander("Edit one expense using text boxes",expanded=True):
+        selected=st.selectbox("Expense to edit",list(items),format_func=lambda n:items[n],key=f"selected-edit-{version}")
+        original=originals[selected]
+        with st.form(f"single-edit-{selected}-{version}"):
+            c=st.text_input("Category (custom)",value=original["category"],max_chars=60)
+            d=st.text_input("Description (custom)",value=original["description"],max_chars=300)
+            if st.form_submit_button("Save selected expense",type="primary"):
+                try:
+                    count=update_expense_labels([{"id":selected,"category":c,"description":d,"expected_category":original["category"],"expected_description":original["description"]}],DB)
+                    labels_saved(count)
+                except ValueError as exc:
+                    st.error(str(exc))
+    with st.expander("Bulk edit descriptions and categories",expanded=True):
+        st.caption("Double-click an editable cell, type your category or description, and press Tab to commit it. Save before changing the search/filter.")
+        key=hashlib.sha256(",".join(str(r["id"]) for r in visible).encode()).hexdigest()[:12]
+        with st.form(f"bulk-label-{key}-{version}"):
+            edited=st.data_editor(present_rows(visible),hide_index=True,num_rows="fixed",height=min(620,80+35*len(visible)),
+                disabled=["ID","Date","Amount (₹)","Source"],
+                column_config={"Category":st.column_config.TextColumn("Category (editable)",max_chars=60,required=True),
+                               "Description":st.column_config.TextColumn("Description (editable)",max_chars=300,required=True)},
+                key=f"label-grid-{key}-{version}")
+            if st.form_submit_button("Save all label changes"):
+                changes=[]
+                for row in edited.to_dict("records"):
+                    original=originals[int(row["ID"])]
+                    if (row["Category"],row["Description"])!=(original["category"],original["description"]):
+                        changes.append({"id":int(row["ID"]),"category":row["Category"],"description":row["Description"],
+                                        "expected_category":original["category"],"expected_description":original["description"]})
+                try:
+                    labels_saved(update_expense_labels(changes,DB))
+                except ValueError as exc:
+                    st.error(str(exc))
+    st.download_button("Export expenses CSV",csv_export(rows),"personal-expenses.csv","text/csv")
+    with st.form("delete"):
+        selected=st.selectbox("Expense to delete",list(items),format_func=lambda n:items[n])
+        confirmed=st.checkbox("Confirm deletion")
+        if st.form_submit_button("Delete selected expense"):
+            if not confirmed:st.warning("Confirm the deletion first.")
+            elif delete_expense(selected,DB):
+                st.session_state["notice"]="Expense deleted."
+                st.session_state["ledger_edit_version"]=version+1
+                st.session_state["reset_category_filters"]=True
+                st.rerun()
+
+
 def main():
     st.set_page_config(page_title="Personal Expense Tracker",page_icon="💳",layout="wide")
+    if st.session_state.pop("reset_category_filters",False):
+        st.session_state["category_filter_epoch"]=int(st.session_state.get("category_filter_epoch",0))+1
     st.title("💳 Personal Expense Tracker")
     st.caption("PERSONAL EDITION  •  LOCAL-ONLY  •  GPay / CSV / PDF")
     flash=st.session_state.pop("notice",None)
@@ -243,38 +317,27 @@ def main():
     col1.metric("Total spent",money(total))
     col2.metric("Expenses",len(rows))
     col3.metric("Average expense",money(total//len(rows) if rows else 0))
-    dashboard,add,importer,ledger=st.tabs(["📊 Overview","➕ Add expense","📥 Import statement","📋 Expense ledger"])
+    dashboard,add,importer,ledger=st.tabs(["📊 Overview","➕ Add expense","📥 Import statement","📋 Expense ledger"],key="tracker-navigation",on_change="rerun")
     with dashboard:
         analytics_dashboard(rows)
     with add:
         st.subheader("Record a new expense")
         with st.form("manual",clear_on_submit=True):
             day=st.date_input("Date",date.today())
-            category=st.selectbox("Category",CATEGORIES)
+            category=st.selectbox("Category",category_options(rows))
+            custom_category=st.text_input("Custom category (optional)",max_chars=60)
             desc=st.text_input("Description",max_chars=300)
             amount=st.number_input("Amount (₹)",min_value=0.,value=0.,step=0.01,format="%.2f")
             if st.form_submit_button("Save expense",type="primary"):
                 try:
-                    add_manual(day.isoformat(),category,desc,str(amount),DB)
+                    add_manual(day.isoformat(),custom_category.strip() or category,desc,str(amount),DB)
+                    st.session_state["reset_category_filters"]=True
                     st.session_state["notice"]="Expense saved."
                     st.rerun()
                 except ValueError as exc:st.error(str(exc))
     with importer:import_tab()
     with ledger:
-        st.subheader("Saved expenses")
-        if rows:
-            st.dataframe(present_rows(rows),hide_index=True)
-            st.download_button("Export expenses CSV",csv_export(rows),"personal-expenses.csv","text/csv")
-            items={r["id"]:f"#{r['id']} • {r['date']} • {r['description']} • {money(r['amount_paise'])}" for r in rows}
-            with st.form("delete"):
-                selected=st.selectbox("Expense to delete",list(items),format_func=lambda n:items[n])
-                confirmed=st.checkbox("Confirm deletion")
-                if st.form_submit_button("Delete selected expense"):
-                    if not confirmed:st.warning("Confirm the deletion first.")
-                    elif delete_expense(selected,DB):
-                        st.session_state["notice"]="Expense deleted."
-                        st.rerun()
-        else:st.info("No expenses recorded yet.")
+        editable_ledger(rows)
     with st.sidebar:
         st.header("Privacy")
         st.write("Raw statements are parsed locally in memory. Only reviewed expense fields and hashed references are stored on disk. No bank login or credentials are requested.")
