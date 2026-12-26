@@ -1,0 +1,16 @@
+# Default-deny: only the portable personal-use sources and synthetic test fixtures.
+*
+!.gitignore
+!README.md
+!requirements.txt
+!app.py
+!importers.py
+!ledger.py
+!run.sh
+!tests/
+tests/*
+!tests/test_ledger.py
+!tests/test_importers.py
+!fixtures/
+fixtures/*
+!fixtures/demo_statement.csv

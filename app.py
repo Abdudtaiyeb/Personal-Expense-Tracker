@@ -1,0 +1,230 @@
+"""Personal Expense Tracker v2 — local statement import and review."""
+from __future__ import annotations
+
+import hashlib
+import os
+from datetime import date
+from pathlib import Path
+
+import pandas as pd
+import streamlit as st
+
+from importers import (MAX_BYTES,candidates_from_pdf_text,candidates_from_table,
+                       guess_column,read_csv,read_pdf)
+from ledger import CATEGORIES,DEFAULT_DB,add_manual,csv_export,delete_expense,duplicate_reason,import_expenses,list_expenses
+
+DB=Path(os.environ.get("PERSONAL_TRACKER_DB", str(DEFAULT_DB)))
+DIRECTIONS=["Outgoing","Incoming","Self-transfer","Refund / cashback","Failed / pending","Unknown"]
+STATUSES=["Successful","Failed / pending","Unknown"]
+FIELDS=["include","date","category","description","amount","direction","status","reference","review_note","duplicate"]
+MAPPINGS={
+    "date":("Date","Transaction Date","Transaction date and time","Txn Date","Date/time","Date Time","Time"),
+    "description":("Description","Transaction Details","Particulars","Narration","Merchant","Payee","Transaction","Name","Details"),
+    "amount":("Amount","Amount INR","Amount (₹)","Transaction Amount","Amount (INR)","Total Amount"),
+    "debit":("Debit","Debit Amount","Debit (INR)","Withdrawal","Withdrawals","Money Out","Paid Amount"),
+    "credit":("Credit","Credit Amount","Credit (INR)","Deposit","Deposits","Money In","Received Amount"),
+    "direction":("Direction","Type","Transaction Type","Credit/Debit","Debit/Credit","DR/CR","Payment Type"),
+    "status":("Status","Transaction Status","Payment Status"),
+    "reference":("Transaction ID","UPI Transaction ID","UPI Reference","Reference","Reference Number","UTR","RRN","Txn ID","Reference ID"),
+    "category":("Category","Expense Category"),
+}
+LABELS={"date":"Date column","description":"Merchant / description column","amount":"Amount column","debit":"Debit column","credit":"Credit column",
+        "direction":"Direction / type column","status":"Status column","reference":"Transaction reference column","category":"Category column"}
+
+
+def money(value: int):
+    return f"₹{value/100:,.2f}"
+
+
+def present_rows(rows):
+    return pd.DataFrame([{"ID":r["id"],"Date":r["date"],"Category":r["category"],"Description":r["description"],
+                          "Amount (₹)":r["amount_paise"]/100,"Source":r["source"]} for r in rows])
+
+
+def reset_preview():
+    for key in ("prepared","source","review_version"):
+        st.session_state.pop(key,None)
+
+
+def prepare(rows, source):
+    for row in rows:
+        row["duplicate"]=duplicate_reason(row,DB)
+        if row["duplicate"]:
+            row["include"]=False
+    st.session_state["prepared"]=rows
+    st.session_state["source"]=source
+    st.session_state["review_version"]=int(st.session_state.get("review_version",0))+1
+
+
+def import_tab():
+    st.subheader("Import a GPay or bank statement")
+    st.caption("Upload a local PDF or CSV export. Only successful outgoing payments you approve are recorded. No Google login, live sync, or cloud upload.")
+    uploaded=st.file_uploader("Statement file (PDF or CSV)",type=["pdf","csv"],key="stmt")
+    if uploaded is None:
+        reset_preview()
+        st.info("Download a statement and select it here. The original CS50P tracker CSV can also be imported manually.")
+        fixture=Path(__file__).with_name("fixtures")/"demo_statement.csv"
+        st.download_button("Download fictional CSV to test",fixture.read_bytes(),"demo_statement.csv","text/csv")
+        return
+
+    content=uploaded.getvalue()
+    if len(content)>MAX_BYTES:
+        st.error("File exceeds the 15 MB limit.");return
+    identity=hashlib.sha256(content).hexdigest()
+    if st.session_state.get("file_identity")!=identity:
+        reset_preview()
+        st.session_state["file_identity"]=identity
+        st.session_state.pop("extracted",None)
+    try:
+        is_pdf=uploaded.name.lower().endswith(".pdf")
+        if "extracted" not in st.session_state:
+            st.session_state["extracted"]=read_pdf(content) if is_pdf else ([read_csv(content)],"")
+        tables,raw_text=st.session_state["extracted"]
+    except Exception as exc:
+        st.error("This statement could not be read. Check that it is unlocked, text-based and within the file limits.")
+        if isinstance(exc,ValueError):st.caption(str(exc))
+        return
+
+    if is_pdf and raw_text:
+        with st.expander("View extracted PDF text locally"):
+            st.text_area("Extracted text",value=raw_text[:100000],height=220,disabled=True)
+    choices=[f"Extracted table {i+1} ({len(t)} rows)" for i,t in enumerate(tables)]
+    if is_pdf:choices.append("GPay-style text extraction")
+    if not choices:
+        st.warning("No readable table found. Try a text-based statement or CSV export.");return
+    mode=st.radio("Extraction method",choices,horizontal=False,key=f"method-{identity[:12]}")
+    if mode=="GPay-style text extraction":
+        st.caption("This conservative parser reads dated transaction blocks. Check every amount, status and payee against your PDF. Scanned or unfamiliar layouts may need CSV conversion.")
+        if st.button("Prepare review",key="text_prepare",type="primary"):
+            rows=candidates_from_pdf_text(raw_text)
+            if rows:prepare(rows,"PDF statement")
+            else:st.warning("No recognisable dated payment blocks. Try a PDF table or a CSV export instead.")
+    else:
+        df=tables[choices.index(mode)]
+        st.write(f"Extracted {len(df):,} rows.")
+        with st.expander("Preview the extracted table"):
+            st.dataframe(df.head(25),hide_index=True)
+        options=[""]+list(df.columns)
+        mapping={}
+        with st.expander("Map statement columns",expanded=True):
+            left,right=st.columns(2)
+            for index,(field,aliases) in enumerate(MAPPINGS.items()):
+                col=left if index%2==0 else right
+                guess=guess_column(df.columns,aliases)
+                mapping[field]=col.selectbox(LABELS[field],options,index=options.index(guess),format_func=lambda x:x or "Not present",key=f"map-{identity[:12]}-{mode}-{field}")
+            modes=["Use explicit transaction type","Debit / credit columns","Negative amount = outgoing","Positive amount = outgoing","Already filtered to outgoing expenses"]
+            default=1 if mapping["debit"] else 0
+            amount_mode=st.selectbox("How to identify outgoing payments",modes,index=default,key=f"amount-mode-{identity[:12]}-{mode}")
+            completed=st.checkbox("This statement contains completed transactions only (confirm if status column is absent)",key=f"completed-{identity[:12]}-{mode}")
+        if st.button("Prepare review",type="primary",key="table_prepare"):
+            if not mapping["date"] or not mapping["description"]:
+                st.error("Map the date and description columns first.")
+            elif amount_mode=="Debit / credit columns" and not (mapping["debit"] or mapping["credit"]):
+                st.error("Map the debit or credit amount column first.")
+            elif amount_mode!="Debit / credit columns" and not mapping["amount"]:
+                st.error("Map the amount column first.")
+            else:
+                source="PDF statement" if is_pdf else "Existing tracker CSV" if {"id","date","category","description","amount"}.issubset(df.columns) else "CSV statement"
+                prepare(candidates_from_table(df,mapping,amount_mode,completed),source)
+
+    if st.session_state.get("import_result"):
+        st.success(st.session_state.pop("import_result"))
+    if "prepared" not in st.session_state:return
+    rows=st.session_state["prepared"]
+    if not rows:return
+    st.divider()
+    st.subheader("Review before importing")
+    st.caption("Edit any category, date, description or amount. Unknown, incoming, failed, self-transfer and possible-duplicate rows are not selected automatically. Only select verified payments; a repeated transaction reference will never be inserted twice.")
+    frame=pd.DataFrame(rows,columns=FIELDS)
+    a,b,c=st.columns(3)
+    a.metric("Extracted rows",len(frame))
+    b.metric("Preselected expenses",int(frame["include"].sum()))
+    c.metric("Possible duplicates",int(frame["duplicate"].astype(bool).sum()))
+    edited=st.data_editor(frame,key=f"review-{st.session_state['review_version']}",hide_index=True,num_rows="fixed",
+                column_config={"include":st.column_config.CheckboxColumn("Import?"),
+                    "date":st.column_config.TextColumn("Date (YYYY-MM-DD)"),
+                    "category":st.column_config.SelectboxColumn("Category",options=CATEGORIES,required=True),
+                    "amount":st.column_config.TextColumn("Amount (₹)"),
+                    "direction":st.column_config.SelectboxColumn("Direction",options=DIRECTIONS),
+                    "status":st.column_config.SelectboxColumn("Status",options=STATUSES),
+                    "review_note":st.column_config.TextColumn("Review notes"),
+                    "duplicate":st.column_config.TextColumn("Duplicate check"),
+                    "reference":st.column_config.TextColumn("Reference (stored as hash)")},
+                disabled=["review_note","duplicate"],height=min(600,100+36*len(frame)))
+    selected=edited[edited["include"]==True]
+    st.write(f"{len(selected)} rows selected. Rows must be successful and outgoing, with valid dates and amounts, to be saved.")
+    if st.button("Import selected expenses",type="primary",disabled=selected.empty,key="commit_import"):
+        result=import_expenses(edited.fillna("").to_dict("records"),st.session_state["source"],DB)
+        st.session_state["import_result"]=(f"Imported {result['imported']}; skipped {result['duplicates']} duplicates, "
+            f"{result['excluded']} unselected/non-expense rows, and {result['invalid']} invalid rows.")
+        reset_preview()
+        st.rerun()
+
+
+def main():
+    st.set_page_config(page_title="Personal Expense Tracker",page_icon="💳",layout="wide")
+    st.title("💳 Personal Expense Tracker")
+    st.caption("PERSONAL EDITION  •  LOCAL-ONLY  •  GPay / CSV / PDF")
+    flash=st.session_state.pop("notice",None)
+    if flash:st.success(flash)
+    rows=list_expenses(DB)
+    total=sum(r["amount_paise"] for r in rows)
+    col1,col2,col3=st.columns(3)
+    col1.metric("Total spent",money(total))
+    col2.metric("Expenses",len(rows))
+    col3.metric("Average expense",money(total//len(rows) if rows else 0))
+    dashboard,add,importer,ledger=st.tabs(["📊 Overview","➕ Add expense","📥 Import statement","📋 Expense ledger"])
+    with dashboard:
+        st.subheader("Spending insights")
+        if not rows:st.info("Add expenses or import a statement to see your spending.")
+        else:
+            df=present_rows(rows)
+            months=sorted({r["date"][:7] for r in rows},reverse=True)
+            chosen=st.selectbox("Filter month",["All months"]+months)
+            view=df if chosen=="All months" else df[df["Date"].str.startswith(chosen)]
+            st.metric("Selected period",f"₹{view['Amount (₹)'].sum():,.2f}")
+            a,b=st.columns(2)
+            with a:
+                st.write("**Spending by category**")
+                st.bar_chart(view.groupby("Category")["Amount (₹)"].sum())
+            with b:
+                st.write("**Monthly spending**")
+                monthly=df.assign(Month=df["Date"].str[:7]).groupby("Month")["Amount (₹)"].sum()
+                st.bar_chart(monthly)
+            st.dataframe(view,hide_index=True)
+    with add:
+        st.subheader("Record a new expense")
+        with st.form("manual",clear_on_submit=True):
+            day=st.date_input("Date",date.today())
+            category=st.selectbox("Category",CATEGORIES)
+            desc=st.text_input("Description",max_chars=300)
+            amount=st.number_input("Amount (₹)",min_value=0.,value=0.,step=0.01,format="%.2f")
+            if st.form_submit_button("Save expense",type="primary"):
+                try:
+                    add_manual(day.isoformat(),category,desc,str(amount),DB)
+                    st.session_state["notice"]="Expense saved."
+                    st.rerun()
+                except ValueError as exc:st.error(str(exc))
+    with importer:import_tab()
+    with ledger:
+        st.subheader("Saved expenses")
+        if rows:
+            st.dataframe(present_rows(rows),hide_index=True)
+            st.download_button("Export expenses CSV",csv_export(rows),"personal-expenses.csv","text/csv")
+            items={r["id"]:f"#{r['id']} • {r['date']} • {r['description']} • {money(r['amount_paise'])}" for r in rows}
+            with st.form("delete"):
+                selected=st.selectbox("Expense to delete",list(items),format_func=lambda n:items[n])
+                confirmed=st.checkbox("Confirm deletion")
+                if st.form_submit_button("Delete selected expense"):
+                    if not confirmed:st.warning("Confirm the deletion first.")
+                    elif delete_expense(selected,DB):
+                        st.session_state["notice"]="Expense deleted."
+                        st.rerun()
+        else:st.info("No expenses recorded yet.")
+    with st.sidebar:
+        st.header("Privacy")
+        st.write("Raw statements are parsed locally in memory. Only reviewed expense fields and hashed references are stored on disk. No bank login or credentials are requested.")
+        st.caption("The CS50P coursework files and original expenses.csv are untouched. This personal database is independent.")
+        st.caption("Always check statements against your records. Refunds, transfers and failed payments are excluded from spending.")
+
+main()

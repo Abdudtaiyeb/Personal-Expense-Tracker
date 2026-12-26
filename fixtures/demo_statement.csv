@@ -1,0 +1,9 @@
+Date,Description,Amount,Type,Status,Transaction ID
+26/12/2026,Metro fare,40.00,Debit,Success,DEMO000001
+26/12/2026,Coffee shop,120.00,Debit,Success,DEMO000002
+25/12/2026,College notebook,250.00,Debit,Completed,DEMO000003
+25/12/2026,Received from friend,500.00,Credit,Success,DEMO000004
+25/12/2026,Self-transfer,1000.00,Debit,Success,DEMO000005
+25/12/2026,Order refund,99.00,Credit,Success,DEMO000006
+25/12/2026,Food order,180.00,Debit,Failed,DEMO000007
+25/12/2026,Unknown payment,70.00,,,DEMO000008

@@ -1,0 +1,41 @@
+# Personal Expense Tracker — personal edition
+
+A local-only personal finance extension maintained separately from the submitted CS50P coursework. It does not alter or replace the course submission. It supports manually entering expenses and importing reviewed transactions from CSV and text-based PDF statements. It does not connect to a bank, Google Pay account or live transaction API.
+
+## Run on Linux
+
+Use the personal edition folder:
+
+```bash
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+./run.sh
+```
+
+On the existing laptop the virtual environment is already prepared. Launch with `./run.sh` from this directory. The app listens only on 127.0.0.1. Use Ctrl+C to stop the app.
+
+## Import a statement
+
+1. Download your statement from Google Pay (or use a bank CSV).
+2. Open **Import statement** and choose the file. CSV tables are parsed locally; text-based PDFs offer extracted tables and a conservative dated-block text parser. A scanned or password-protected PDF may need to be exported or converted locally first. A PDF layout that does not extract correctly should not be imported; use a CSV export or manually enter verified entries.
+3. Map the relevant date, merchant, amount, debit/credit, transaction type, status and optional reference columns. If the statement doesn't specify status, confirm that it is a completed-transaction export only if you have verified this. Never assume that a signed amount convention matches your bank without checking.
+4. Click **Prepare review**. Inspect the rows, correct descriptions and categories and confirm direction/status. Only select successful outgoing expenses. Incoming payments, refunds, self-transfers, failed/pending payments and uncertain rows are intentionally not preselected.
+5. Click **Import selected expenses**. The ledger rejects repeated transaction references and possible duplicate date/description/amount combinations; distinct transaction references permit legitimate equal-value payments. A hash of each reference is retained to block accidental repeated imports. A possible duplicate without a reference is deliberately skipped; inspect the ledger and add it manually only if you have confirmed that it is a separate real payment.
+6. See totals and charts in **Overview**. Export the full expense ledger as CSV.
+
+The importer has been developed against synthetic fixtures. GPay statement layouts vary, and no actual personal statement was supplied during this build. Verify the extraction against your real statement before approving the rows. The app is an expense log, not a bank reconciliation or accounting service.
+
+## Data and privacy
+
+The raw statement remains in local app memory while you review it. Only approved date, category, description, integer paise amount, source label, and hashes needed for deduplication are written to `.personal_data/expenses.sqlite3`. That database is private and ignored in Git, as are uploads, exports, virtual environments and local caches. Do not upload a real PDF, CSV or database to GitHub. The original course expense CSV is not silently copied. If desired, upload it explicitly under the same CSV importer, select the existing outgoing-expense convention, and review the rows.
+
+## Modules
+
+- `app.py`: Streamlit front end and preview/review workflow.
+- `importers.py`: local PDF/CSV extraction, field mapping and conservative transaction classification.
+- `ledger.py`: transactional SQLite storage, integer paise validation, duplicate checks and safe CSV export.
+- `tests/`: automated synthetic data regression tests.
+- `fixtures/demo_statement.csv`: fictional payments, credits, refund, self-transfer and failed payment.
+
+Use `python -m pytest -q` inside the personal environment to run tests.
