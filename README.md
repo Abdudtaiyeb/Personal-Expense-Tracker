@@ -13,7 +13,7 @@ python -m pip install -r requirements.txt
 ./run.sh
 ```
 
-On the existing laptop the virtual environment is already prepared. Launch with `./run.sh` from this directory. The app listens only on 127.0.0.1. Use Ctrl+C to stop the app.
+On the existing laptop the virtual environment is already prepared. Launch with `./run.sh` from this directory. The personal app listens only on http://127.0.0.1:8502 (separate from the original tracker on port 8501). Use Ctrl+C to stop the app.
 
 ## Import a statement
 
