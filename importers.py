@@ -113,7 +113,7 @@ def read_pdf(data: bytes) -> tuple[list[pd.DataFrame], str]:
     with pdfplumber.open(io.BytesIO(data)) as doc:
         if len(doc.pages)>MAX_PAGES:raise ValueError("PDF is too long; split it into statements of up to 100 pages.")
         for page in doc.pages:
-            text.append(page.extract_text() or "")
+            text.append(page.extract_text(x_tolerance=1.5) or "")
             for table in page.extract_tables():
                 if not table or len(table)<2 or max(map(len,table))<2:continue
                 width=max(map(len,table))
@@ -181,7 +181,61 @@ def candidates_from_table(df,mapping,amount_mode,completed_only=False):
     return rows
 
 
-def candidates_from_pdf_text(text: str) -> list[dict]:
+def is_gpay_statement(text: str) -> bool:
+    """Recognise Google Pay's paginated three-column export, not merely its filename."""
+    return bool(re.search(r"(?i)Date\s*&\s*time\s+Transaction\s+details\s+Amount", text)
+                and re.search(r"(?i)UPI\s+Transaction\s+ID\s*:", text))
+
+
+def _gpay_statement_rows(text: str, completed_only: bool) -> list[dict]:
+    """Parse the e-statement's dated transaction rows and their own reference lines.
+
+    Header totals and account suffixes are excluded. Do not guess settlement status.
+    """
+    start = re.compile(
+        rf"(?im)^[ \t]*(?P<date>{DATE_PATTERN})[ \t]+"
+        r"(?P<kind>Paid to|Received from|Self[ -]?transfer|Refund from|Cashback|Money sent|Money received)"
+        r"\b(?P<rest>[^\n]*)"
+    )
+    tail_amount = re.compile(r"(?i)[ \t]+(?:₹|INR|Rs\.?)\s*(?P<amount>[0-9,]+(?:\.\d{1,2})?)[ \t]*$")
+    hits = list(start.finditer(text))
+    rows = []
+    for i, match in enumerate(hits):
+        block = text[match.end():hits[i+1].start() if i+1<len(hits) else len(text)]
+        kind = match["kind"].casefold()
+        rest = match["rest"].strip()
+        a = tail_amount.search(" " + rest)
+        amount = a.group("amount") if a else ""
+        desc = (" " + rest)[:a.start()].strip() if a else rest
+        direction = classify_direction(kind)
+        # A refund/cashback/self-transfer label overrides a generic payment label.
+        if direction == "Unknown":
+            if kind == "money sent": direction = "Outgoing"
+            elif kind == "money received": direction = "Incoming"
+        refs = list(dict.fromkeys(re.findall(REFERENCE_PATTERN, block)))
+        reference = refs[0] if len(refs)==1 else ""
+        explicit = re.search(r"(?im)^\s*Status\s*[:\-]?\s*(.+)$", block)
+        status = classify_status(explicit.group(1)) if explicit else "Unknown"
+        if status == "Unknown" and completed_only:
+            status = "Successful"
+        if status=="Failed / pending":
+            direction="Failed / pending"
+        note = "GPay e-statement; verify against the original."
+        if not explicit:
+            note += " Settlement status confirmed by you." if completed_only else " Statement does not explicitly show settlement status."
+        if not reference:
+            note += " Missing/ambiguous reference; verify carefully."
+        if not amount:
+            note += " Missing/ambiguous amount."
+        row=make_candidate(match["date"],desc,amount,direction,status,reference,note=note)
+        if not reference:row["include"]=False
+        rows.append(row)
+    return rows
+
+
+def candidates_from_pdf_text(text: str, completed_only: bool = False) -> list[dict]:
+    if is_gpay_statement(text):
+        return _gpay_statement_rows(text,completed_only)
     """Conservative text fallback for dated GPay-style blocks; no guessed direction or amount."""
     # Each transaction should start on a date line. Strip page headers via matching.
     blocks=re.split(rf"(?m)(?=^\s*(?:Date\s*[: -]?\s*)?{DATE_PATTERN}\b)",text)
@@ -199,6 +253,7 @@ def candidates_from_pdf_text(text: str) -> list[dict]:
         ref=re.search(REFERENCE_PATTERN,block)
         direction=classify_direction(block)
         status=classify_status(block)
+        if status=="Unknown" and completed_only:status="Successful"
         note="PDF text — verify against original."
         if len(values)!=1:
             note+=" Multiple or missing amounts; enter exact value."

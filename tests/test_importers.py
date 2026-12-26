@@ -75,3 +75,43 @@ def test_real_synthetic_pdf_extraction():
     assert "Coffee shop" in text
     rows=candidates_from_pdf_text(text)
     assert rows and rows[0]["include"]
+
+def test_gpay_statement_paginated_layout():
+    # All details are fictional: match layout, never store or disclose real rows.
+    from importers import is_gpay_statement
+    text="""Transaction statement
+Transaction statement period Sent Received
+01 September 2026 - 30 November 2026 ₹4,500.00 ₹1,200
+Date & time Transaction details Amount
+26 Sep, 2026 Paid to Fictional Cafe ₹150.50
+12:30 PM UPI Transaction ID: FICT00000001
+Paid using fictional bank 0000
+26 Sep, 2026 Received from Fictional Person ₹300
+12:40 PM UPI Transaction ID: FICT00000002
+Received in fictional bank 0000
+Transaction statement
+Date & time Transaction details Amount
+27 Sep, 2026 Self transfer Fictional account ₹500.00
+08:00 AM UPI Transaction ID: FICT00000003
+Paid using fictional bank 0000
+28 Sep, 2026 Paid to Fictional Metro ₹50
+08:00 AM UPI Transaction ID: FICT00000004
+Paid using fictional bank 0000
+"""
+    assert is_gpay_statement(text)
+    rows=candidates_from_pdf_text(text)
+    assert len(rows)==4 and not any(r["include"] for r in rows)
+    rows=candidates_from_pdf_text(text,completed_only=True)
+    assert [r["direction"] for r in rows]==["Outgoing","Incoming","Self-transfer","Outgoing"]
+    assert [r["amount"] for r in rows]==["150.50","300.00","500.00","50.00"]
+    assert [r["description"] for r in rows if r["include"]]==["Fictional Cafe","Fictional Metro"]
+    assert all(r["reference"].startswith("FICT") for r in rows)
+
+def test_gpay_statement_missing_reference_requires_review():
+    text="""Date & time Transaction details Amount
+26 Sep, 2026 Paid to Fictional Cafe ₹150
+27 Sep, 2026 Paid to Fictional Shop ₹60
+11:00 AM UPI Transaction ID: FICT00000004
+"""
+    rows=candidates_from_pdf_text(text,completed_only=True)
+    assert len(rows)==2 and not rows[0]["include"] and rows[1]["include"]

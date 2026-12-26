@@ -10,7 +10,7 @@ import pandas as pd
 import streamlit as st
 
 from importers import (MAX_BYTES,candidates_from_pdf_text,candidates_from_table,
-                       guess_column,read_csv,read_pdf)
+                       guess_column,is_gpay_statement,read_csv,read_pdf)
 from ledger import CATEGORIES,DEFAULT_DB,add_manual,csv_export,delete_expense,duplicate_reason,import_expenses,list_expenses
 
 DB=Path(os.environ.get("PERSONAL_TRACKER_DB", str(DEFAULT_DB)))
@@ -88,19 +88,28 @@ def import_tab():
     if is_pdf and raw_text:
         with st.expander("View extracted PDF text locally"):
             st.text_area("Extracted text",value=raw_text[:100000],height=220,disabled=True)
-    choices=[f"Extracted table {i+1} ({len(t)} rows)" for i,t in enumerate(tables)]
-    if is_pdf:choices.append("GPay-style text extraction")
+    table_choices=[f"Extracted table {i+1} ({len(t)} rows)" for i,t in enumerate(tables)]
+    choices=list(table_choices)
+    if is_pdf:
+        # Prefer the actual GPay text layout over decorative PDF tables.
+        if is_gpay_statement(raw_text):choices.insert(0,"GPay-style text extraction")
+        else:choices.append("GPay-style text extraction")
     if not choices:
         st.warning("No readable table found. Try a text-based statement or CSV export.");return
     mode=st.radio("Extraction method",choices,horizontal=False,key=f"method-{identity[:12]}")
     if mode=="GPay-style text extraction":
-        st.caption("This conservative parser reads dated transaction blocks. Check every amount, status and payee against your PDF. Scanned or unfamiliar layouts may need CSV conversion.")
+        if is_gpay_statement(raw_text):
+            st.success("Google Pay e-statement layout recognised.")
+        else:
+            st.caption("This conservative parser reads dated transaction blocks. Verify extracted fields against the source.")
+        completed_pdf=st.checkbox("I have verified this is a completed-transaction statement (use when settlement status is absent)",key=f"pdf-completed-{identity[:12]}")
+        st.caption("When status is missing, rows are unselected until you confirm settlement here or individually in the review. Incoming payments and self-transfers remain excluded.")
         if st.button("Prepare review",key="text_prepare",type="primary"):
-            rows=candidates_from_pdf_text(raw_text)
+            rows=candidates_from_pdf_text(raw_text,completed_only=completed_pdf)
             if rows:prepare(rows,"PDF statement")
             else:st.warning("No recognisable dated payment blocks. Try a PDF table or a CSV export instead.")
     else:
-        df=tables[choices.index(mode)]
+        df=tables[table_choices.index(mode)]
         st.write(f"Extracted {len(df):,} rows.")
         with st.expander("Preview the extracted table"):
             st.dataframe(df.head(25),hide_index=True)

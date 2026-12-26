@@ -24,7 +24,7 @@ On the existing laptop the virtual environment is already prepared. Launch with 
 5. Click **Import selected expenses**. The ledger rejects repeated transaction references and possible duplicate date/description/amount combinations; distinct transaction references permit legitimate equal-value payments. A hash of each reference is retained to block accidental repeated imports. A possible duplicate without a reference is deliberately skipped; inspect the ledger and add it manually only if you have confirmed that it is a separate real payment.
 6. See totals and charts in **Overview**. Export the full expense ledger as CSV.
 
-The importer has been developed against synthetic fixtures. GPay statement layouts vary, and no actual personal statement was supplied during this build. Verify the extraction against your real statement before approving the rows. The app is an expense log, not a bank reconciliation or accounting service.
+The personal edition recognises a Google Pay e-statement with dated Paid to, Received from, and Self transfer rows and UPI transaction references. Some exports omit settlement status: confirm completion before selecting outgoing expenses. Layouts vary; verify the extraction against your actual statement before approving rows. The app is an expense log, not a bank reconciliation or accounting service.
 
 ## Data and privacy
 
